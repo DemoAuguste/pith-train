@@ -107,17 +107,19 @@ run_grad_pair(
 )
 print("conv parity done")
 
-# 3) Causal GQA attention.
+# 3) Causal GQA attention (BSND inputs, native GQA: 24 query heads, 8 KV heads).
 B, S, Hq, Hkv, D = 1, 64, 24, 8, 128
-aq = (torch.randn(B, Hq, S, D, device=DEV) * 0.1).to(torch.bfloat16)
-ak = (torch.randn(B, Hkv, S, D, device=DEV) * 0.1).to(torch.bfloat16)
-av = (torch.randn(B, Hkv, S, D, device=DEV) * 0.1).to(torch.bfloat16)
+aq = (torch.randn(B, S, Hq, D, device=DEV) * 0.1).to(torch.bfloat16)
+ak = (torch.randn(B, S, Hkv, D, device=DEV) * 0.1).to(torch.bfloat16)
+av = (torch.randn(B, S, Hkv, D, device=DEV) * 0.1).to(torch.bfloat16)
 
 
 def attn_ref(q_, k_, v_):
-    k_ = k_.repeat_interleave(Hq // Hkv, dim=1)
-    v_ = v_.repeat_interleave(Hq // Hkv, dim=1)
-    return F.scaled_dot_product_attention(q_, k_, v_, is_causal=True, scale=D**-0.5)
+    q = q_.transpose(1, 2)
+    k = k_.transpose(1, 2).repeat_interleave(Hq // Hkv, dim=1)
+    v = v_.transpose(1, 2).repeat_interleave(Hq // Hkv, dim=1)
+    out = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=D**-0.5)
+    return out.transpose(1, 2)
 
 
 run_grad_pair(

@@ -218,9 +218,25 @@ torchrun --standalone --nproc-per-node=2 examples/pretrain_lm/dory2-4b-npu/scrip
 
 构建验证记录（2026-12-30）：
 
-- vendored 快照与 fork 一致：**1581/1581 文件 sha256 一致**，tar sha256 `bf24203d…f028f`；
-- 从本仓库 `ops/ascendc/` 的 vendored 树完整构建 33 算子 wheel（见 §6 记录）并安装、运行
-  tiny 对拍与 2 卡稳态验证（结果见 `docs/dory2-final-comparison-and-memory-budget.md` §1/§5）。
+- vendored 快照与 fork 一致：**1581/1581 文件 sha256 一致**（完整子集清单除 git CRLF→LF 规范化的
+  9 个文件外与 fork 逐文件相同）；tar sha256 `bf24203d…f028f`。
+- **从本仓库 `ops/ascendc/` 的 vendored 树完整构建 33 算子 wheel**：`ops/ascendc/build_wheel.sh`
+  （`--third-party /home/zh/npu_probe/fla_npu_native/third_party`）于 14:55:15–15:28:09 完成
+  （约 33 分钟），产物 `flash_linear_attention_npu_a5-26.10.0+unknown-py3-none-manylinux_2_34_aarch64.whl`
+  （25,448,424 字节，sha256 `bf4b80c777aa7651843347b0cbf741ee27224c19afb661001e6e477cf31155ff`；
+  导出的树不含 git 元数据，版本后缀为 `+unknown`，属预期）。
+- **安装与验证**：`pip install --no-deps --target /home/zh/npu_probe/vendor_ops_pkg <wheel>` 成功；
+  `tests/npu/tiny_dory2/test_fused_ops.py` → **`DORY2 FUSED OPS PARITY PASSED`**（GDP、causal-conv、
+  attention、RMSNorm 前反向；attention 段测试已同步为 BSND 布局输入）；以该包运行
+  2 卡 20 步 `script_fused.py` → 中位 **1.3340 s**（均值 1.3378，1 步 1.401 外部抖动）、峰值
+  **73.68 GiB**、**6,140 tok/s**、loss 12.6736→9.5249、**0 failure**，与已验证的 1.337 s/73.68 GiB
+  一致（`/home/zh/npu_probe/vendor_run_n2.log`）。
+- 构建过程中遇到并已修复/记录的问题：
+  1) `cmake/third_party/build/modules/patch/*.patch` 被通用 `build/` 忽略规则与 tar 排除误伤，导致
+     abseil patch 步骤失败 → 已加入 `.gitignore` 例外并补齐（提交 `4abf5b8`）。
+  2) 在 `/tmp`（共享 1.2 T tmpfs）下构建时曾遇 `No space left on device`（同节点其他任务占满）→
+     请在 `/home/zh/npu_probe/...` 等大盘目录下构建（`TMPDIR` 已指向树内 `tmp/`，日志中的报错出现在
+     编译临时输出阶段）；`/` 磁盘尚余 ~900 GB。
 
 ## 6. 维护与更新
 
@@ -231,3 +247,5 @@ torchrun --standalone --nproc-per-node=2 examples/pretrain_lm/dory2-4b-npu/scrip
   （`stable_ops.cpp` + `stable_<op>.cpp`）、`_stable.py`、`__init__.py` 与
   `scripts/check_packaged_wheel_api.py`；算子名加入 `build_wheel.sh` 的默认 `FLA_NPU_OPS` 列表。
 - **不要提交**：`third_party/`、`build/`、`tmp/`、`dist/`、`output/`、`*.o`、`*.so`（`.gitignore` 已覆盖）。
+- **注意例外**：`cmake/third_party/build/`（FetchContent patch 模块）是源码，已在 `.gitignore` 中
+  单独 `!` 例外，请勿清理。

@@ -77,3 +77,16 @@ CARDS=0,1 NPROC_PER_NODE=2 bash examples/pretrain_lm/dory2-4b-npu/launch_fused.s
 
 Full directory layout, build internals and verification steps:
 [`docs/npu-ascendc-ops-build-and-layout.md`](../../docs/npu-ascendc-ops-build-and-layout.md).
+
+## Verification record (2026-12-30)
+
+- Full 33-op wheel built from this tree with `build_wheel.sh` (14:55:15–15:28:09, ~33 min):
+  `dist/flash_linear_attention_npu_a5-26.10.0+unknown-py3-none-manylinux_2_34_aarch64.whl`
+  (25,448,424 bytes, sha256 `bf4b80c777aa7651843347b0cbf741ee27224c19afb661001e6e477cf31155ff`;
+  the exported tree has no git metadata, hence the `+unknown` version suffix).
+- Installed with `pip install --no-deps --target`, `tests/npu/tiny_dory2/test_fused_ops.py` printed
+  `DORY2 FUSED OPS PARITY PASSED`, and a 2-card 20-step `script_fused.py` run gave median 1.334 s,
+  peak 73.68 GiB, 6,140 tok/s, 0 failure — matching the verified 1.337 s / 73.68 GiB.
+- Build tips: build under `/home/...` (large disk), not `/tmp` on the shared node; keep
+  `cmake/third_party/build/` (patch modules) in the tree; mount `--third-party` to reuse the
+  FetchContent cache.
