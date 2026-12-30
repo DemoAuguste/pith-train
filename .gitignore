@@ -80,3 +80,7 @@ ops/ascendc/fla_npu_native/third_party/
 ops/ascendc/fla_npu_native/tmp/
 ops/ascendc/fla_npu_native/output/
 ops/ascendc/fla_npu_native/build_out/
+
+# The vendored AscendC project ships a source tree named build/ under cmake/third_party
+# (FetchContent patch modules); re-include it despite the generic build/ rule above.
+!ops/ascendc/fla_npu_native/cmake/third_party/build/
