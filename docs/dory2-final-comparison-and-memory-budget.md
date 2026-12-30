@@ -104,7 +104,10 @@ BF16、4 loops、seq=4096、micro-batch 1、AdamW、0 层激活重算、`DORY2_H
   - `pithtrain/models/dory2.py` `01d5219f9abb601c9392bff3620f8045`
   - `pithtrain/operators/dory2_fused.py` `e41f873836849c91ebffbcb8bdba0931`
 - 私有算子包：`fla_native_full33`（33 算子 wheel，sha256 `c9cb26c6300d872c20f70802b9a9bd5b3eaa2721f590c885c500c85203149b3d`）；
-  fork `/home/zh/npu_probe/fla_npu_native` 源码含 N3 v2、modrms v2、conv bwd 合并 VF、finalize 算子。
+  算子源码（含 N3 v2、relu2、modrms v2、modrms finalize、bnsd_pack/unpack、conv bwd 合并 VF 的
+  `op_host`/`op_kernel` 与 stable 适配层、构建工程）已 vendor 进仓库 `ops/ascendc/fla_npu_native/`，
+  构建入口 `ops/ascendc/build_wheel.sh`，布局与编译/运行/验证步骤见
+  [npu-ascendc-ops-build-and-layout.md](./npu-ascendc-ops-build-and-layout.md)。
 - 实验副本 `/home/zh/npu_probe/pith-train-exp-rmsk` 与生产代码同步（最新 md5 一致）。
 - 入口脚本 `examples/pretrain_lm/dory2-4b-npu/script_fused.py` md5 `e8b23aad16d4e0b1fad815a18a268c5d`（生产与实验副本一致）；
   生产树直接运行 2 卡 20 步复现 1.3370 s / 73.68 GiB（第 39 轮，`iteration1/logs/prod_n2_latest.log`）。

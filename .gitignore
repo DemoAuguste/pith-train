@@ -72,3 +72,11 @@ wandb
 
 # Local NPU planning / evidence workspace (probe scripts, logs, large artifacts).
 .npu-plan/
+
+# Vendored AscendC op build tree (ops/ascendc/fla_npu_native): optional third-party cache,
+# scratch dirs and build outputs stay out of version control (build/ dist/ *.so *.o are
+# already covered by the generic patterns above).
+ops/ascendc/fla_npu_native/third_party/
+ops/ascendc/fla_npu_native/tmp/
+ops/ascendc/fla_npu_native/output/
+ops/ascendc/fla_npu_native/build_out/

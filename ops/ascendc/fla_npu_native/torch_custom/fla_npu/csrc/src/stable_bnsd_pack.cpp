@@ -1,0 +1,32 @@
+// Stable-ABI adapter for npu_bnsd_pack.
+#include "stable/at_facade.h"
+#include "stable/boxed.h"
+#include "stable/exec.h"
+
+#include <cstdint>
+
+namespace {
+
+using torch::stable::Tensor;
+using fla_npu_stable::stable::TensorMeta;
+using fla_npu_stable::stable::meta_of;
+using fla_npu_stable::stable::scalar;
+using fla_npu_stable::stable::tensor;
+
+constexpr const char* kSchema_npu_bnsd_pack =
+    "npu_bnsd_pack(Tensor x, Tensor out, int h, int n_in, int d, int target, int n_out, "
+    "int row_offset, int row_stride, int stream) -> Tensor";
+
+Tensor run_npu_bnsd_pack(Tensor x, Tensor out, int64_t h, int64_t n_in, int64_t d,
+                         int64_t target, int64_t n_out, int64_t row_offset,
+                         int64_t row_stride, int64_t stream) {
+  const TensorMeta x_meta = meta_of(x);
+  const TensorMeta out_meta = meta_of(out);
+  FLA_STABLE_EXEC("aclnnBnsdPack", x_meta, stream,
+                  tensor(x_meta), scalar(h), scalar(n_in), scalar(d), scalar(target),
+                  scalar(n_out), scalar(row_offset), scalar(row_stride),
+                  tensor(out_meta));
+  return out;
+}
+
+}  // namespace
