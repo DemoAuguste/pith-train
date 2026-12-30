@@ -1,0 +1,23 @@
+id,phase,title,depends_on,write_scope,owner_role,acceptance,status,priority
+P0-01,M0,隔离环境验证 torch 2.15 + torch_npu 2.15 并做版本决策,,无源码；探针脚本/日志,Agent-X / Lead,2.15 在 A5/CANN 9.3 可运行或给出明确阻塞；记录 pip/CANN/torch/torch_npu 版本与决策；不动共享 agent env,todo,P0
+P0-02,M0,探针脚本化与基线固化（环境/设备/HCCL/FSDP/DCP/compile）,P0-01,.agents/skills/npu-validation/scripts 或 tools/npu,Agent-V,脚本返回退出码 PASS/FAIL；日志可复跑；HCCL 不等长 all-to-all 与 P2P 有明确结论,todo,P0
+P0-03,M1,arch.py 后端探测 + DistributedCfg.device + contexts/distributed.py 边界函数,P0-01,pithtrain/kernels/arch.py；pithtrain/contexts/distributed.py；pithtrain/modules/distributed.py,Agent-P,NPU/CUDA 探测与 import 正确；CUDA 默认分支不变；tests/test_import_layers.py 通过,todo,P0
+P0-04,M1,惰性 import 与依赖清理（deep_gemm/FA4/wandb）,P0-03,pithtrain/kernels/fp8_gemm.py；pithtrain/operators/grouped_linear.py；pithtrain/operators/flash_attn_v4.py；pithtrain/operators/cp_ring.py；pithtrain/tasks/pretrain_lm.py；pithtrain/modules/logging.py,Agent-P,NPU 上 import pithtrain.kernels / modules.training / tasks.pretrain_lm 越过 CUDA 包依赖；CUDA 路径不变,todo,P0
+P0-05,M1,compile_options 与 stage_compile NPU 分支,P0-03,pithtrain/kernels/compile_options.py；pithtrain/models/*.py,Agent-P,NPU 可 import 且默认 eager；CUDA 保留 fullgraph + cpp_wrapper；NPU backend 选项单列,todo,P1
+P0-06,M1,tuning/NVTX/stream/event 边界,P0-03,pithtrain/kernels/tuning.py；pithtrain/pipeline/execution.py；pithtrain/pipeline/dualpipev.py,Agent-P,NPU 不调用 torch.cuda/NVTX；单步不因 NVTX 失败；tune_kernels 在 NPU 返回空 dict,todo,P0
+P1-01,M1,小算子 NPU 回退（silu_mul / token_scatter / ep_dispatch）,P0-03,pithtrain/kernels/silu_mul.py；pithtrain/kernels/token_scatter.py；pithtrain/kernels/ep_dispatch.py,Agent-O,对应 PyTorch 参考测试 PASS；空输入/空 expert/GQA 等边界覆盖；不放宽容差,todo,P0
+P1-02,M1,Attention 回退（SDPA + capability）与 FA4 惰性化,P0-04,pithtrain/operators/flash_attn_v4.py；kernels 侧 capability 查询文件,Agent-O,真 GQA（8/2 heads）/BSHD 转置/causal 前反向 PASS；varlen/sink 显式不支持,todo,P0
+P1-03,M1,GroupedLinear/专家主路径与 main_grad gating,P0-04,pithtrain/operators/grouped_linear.py；pithtrain/modules/wgrad_accumulation.py；pithtrain/modules/fsdp.py,Agent-O / Agent-E,NPU 无 main_grad 时 F.grouped_mm 路径前反向正确；main_grad_supported False；WeightGradStore/空输入语义保留,todo,P0
+P1-04,M1,Loss 回退与 token 加权口径,P0-03,pithtrain/operators/cross_entropy.py；pithtrain/kernels/log_prob.py（仅 query）,Agent-O,F.cross_entropy 回退 vs 参考 PASS；ignore_index/全局 token 归一化口径一致；记录峰值显存,todo,P0
+P1-05,M1,Tiny Qwen3 单卡闭环,P1-01；P1-02；P1-03；P1-04,tests/fixtures/tiny_qwen3_moe；tests/npu/；pithtrain/ 只有必要最小改动,Agent-V / Lead,tiny 模型单卡前反向 loss 有限、与 reference_forward/PyTorch 参考在约定误差内；测试可复跑,todo,P0
+P2-01,M2,HCCL/DeviceMesh 探针修正与 8 卡验证（含不等长 all-to-all 与 P2P）,P0-02,探针脚本/测试（不改生产代码）,Agent-V,不等长 all_to_all_single 在目标 EP 规模 PASS 或明确失败；P2P 有结论；2D mesh 用正确 API 重测,todo,P0
+P2-02,M2,FSDP2 / DCP / 流事件集成,P0-03；P2-01,pithtrain/modules/fsdp.py；pithtrain/modules/checkpoint.py；pithtrain/pipeline/execution.py；pithtrain/pipeline/dualpipev.py,Agent-E,4/8 卡 tiny FSDP2 与单卡参考一致；DCP save/load 同 mesh 续训通过；PP1 DualPipeV 可完成一步,todo,P0
+P2-03,M2,Task/launch/logging 适配,P0-03,pithtrain/tasks/pretrain_lm.py；pithtrain/modules/logging.py；examples/pretrain_lm/launch.sh,Agent-P,NPU 启动成功；wandb 可选；peak-gpu-memory 字段兼容；设备/边界调用无 torch.cuda 残留,todo,P0
+P3-01,M3,Qwen3-30B-A3B PP1 EP8 配置与端到端（synthetic 3 步）,P1-05；P2-02；P2-03,examples/pretrain_lm/qwen3-30b-a3b-npu/；tests/npu/；pithtrain/ 最小修复,Agent-V / Lead,8 卡 PP1 EP8 BF16 下降 3 步退出码 0；loss/grad 有限；无 OOM；日志含 tok/s 与峰值显存,todo,P0
+P3-02,M3,正确性包络、真实语料、checkpoint 续训,P3-01,tests/npu/；benchmarks/；日志与配置,Agent-V,20–32 步 loss 落在 NPU run-to-run 包络；checkpoint 续训与不中断运行一致；真实 routing 覆盖；记录 GPU 对照或 UNVERIFIED,todo,P0
+P3-03,M3,A5 性能基线（≥25 step，median last 10）,P3-01,benchmark 配置/日志,Agent-V,记录 tokens/s、step time、峰值显存；可复跑；与配置/环境绑定；无未验证的加速宣称,todo,P0
+P4-01,M4,PP2 EP4 / P2P / DualPipeV 重叠,P3-01；P2-01,pithtrain/pipeline/execution.py；pithtrain/pipeline/dualpipev.py；tests/npu/,Agent-E,P2P 可用前提下 3 步正确、无挂死、loss 在包络内；有 overlap 时间线证据；若 P2P 不可用明确 blocked,todo,P1
+P4-02,M4/M5,NPU compile 逐 stage 实验,P3-03,pithtrain/kernels/compile_options.py；pithtrain/models/*.py；tests/npu/,Agent-X / Agent-P,每个 stage 有 compile 成败/收益记录；保留 fullgraph 语义；不支持项文档化；无静默降级,todo,P1
+P4-03,M4/M5,原生 op 与 NPU main_grad 优化评估,P3-03,pithtrain/operators/*；pithtrain/kernels/*；tests/npu/,Agent-O,每个替换保留 PyTorch 参考与前后 benchmark；无回归；负结果记录,todo,P2
+P5-01,M6,Agent Skill 与文档更新,P3-02,.agents/skills/npu-validation/；AGENTS.md；docs/；README.md,Agent-V / Lead,Skill 含 specific scope/explicit prerequisites/可验证 PASS/FAIL；脚本返回退出码；文档写清支持矩阵/限制/版本,todo,P0
+P5-02,M6,FP8/模型扩展 go/no-go 评估,P4-01；P4-02,调研报告/独立实验分支,Agent-X,FP8/Qwen3.5/DeepSeek/GPT-OSS 各自给出 go/no-go 与证据；不半实现；不进入主线除非通过门禁,todo,P3

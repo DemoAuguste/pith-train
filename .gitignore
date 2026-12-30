@@ -69,3 +69,6 @@ wandb
 
 # Humanize RLCR state and KDA task records.
 .humanize/
+
+# Local NPU planning / evidence workspace (probe scripts, logs, large artifacts).
+.npu-plan/
