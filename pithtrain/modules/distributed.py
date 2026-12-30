@@ -3,6 +3,7 @@ import os
 import sys
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Literal
 
 import torch
 
@@ -21,6 +22,12 @@ __all__ = [
 
 @dataclass(init=False, slots=True)
 class DistributedCfg(SlottedDefault):
+    device: Literal["cuda", "npu"] = "cuda"
+    """
+    Accelerator type. The CUDA default keeps every existing config unchanged; a new NPU config
+    sets "npu", which selects HCCL and DeviceMesh("npu").
+    """
+
     pipeline_parallel_size: int = 1
     """
     Degree of pipeline parallelism (PP).
@@ -50,8 +57,9 @@ class DistributedCfg(SlottedDefault):
 
 
 def setup_torch_runtime() -> None:
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.set_float32_matmul_precision("high")
+    if distributed.current_device_type() == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
     torch._dynamo.config.recompile_limit = 64
 
 
@@ -70,10 +78,15 @@ def bind_cpu_affinity(device_id: int) -> None:
     thread inherits the set. A process already restricted to a smaller set (srun --cpu-bind,
     numactl, taskset) keeps its binding.
     """
-    p = torch.cuda.get_device_properties(device_id)
-    path = "/sys/bus/pci/devices/%04x:%02x:%02x.0/local_cpulist" % (
-        p.pci_domain_id, p.pci_bus_id, p.pci_device_id
-    )  # fmt: skip
+    if distributed.current_device_type() != "cuda":
+        return
+    try:
+        p = torch.cuda.get_device_properties(device_id)
+        path = "/sys/bus/pci/devices/%04x:%02x:%02x.0/local_cpulist" % (
+            p.pci_domain_id, p.pci_bus_id, p.pci_device_id
+        )  # fmt: skip
+    except (AttributeError, AssertionError, RuntimeError):
+        return
     try:
         with open(path) as f:
             cpus = parse_cpulist(f.read())
@@ -90,7 +103,11 @@ def setup_default_process_group(cfg: DistributedCfg, device_id: int) -> None:
     peers that already died.
     """
     # torch 2.15 maps "nccl" to nccl2, still API Unstable; use the legacy ProcessGroupNCCL.
-    kwargs = dict(backend="nccl-legacy", device_id=device_id, timeout=cfg.timeout)
+    # HCCL accepts the timeout and does not take CUDA's device_id kwarg.
+    backend = "hccl" if cfg.device == "npu" else "nccl-legacy"
+    kwargs = dict(backend=backend, timeout=cfg.timeout)
+    if cfg.device == "cuda":
+        kwargs["device_id"] = device_id
     torch.distributed.init_process_group(**kwargs)
     atexit.register(torch.distributed.destroy_process_group)
 
@@ -118,8 +135,9 @@ def setup_device_mesh(cfg: DistributedCfg, device_id: int) -> None:
     """
     distributed.rank = torch.distributed.get_rank()
     distributed.world_size = torch.distributed.get_world_size()
-    distributed.device = torch.device("cuda", device_id)
-    torch.cuda.set_device(distributed.device)
+    distributed.device_type = cfg.device
+    distributed.device = torch.device(cfg.device, device_id)
+    distributed.set_device(distributed.device)
 
     pp_size = cfg.pipeline_parallel_size
     cp_size = cfg.context_parallel_size
@@ -138,8 +156,8 @@ def setup_device_mesh(cfg: DistributedCfg, device_id: int) -> None:
 
     # Both meshes build a pp communicator; only the one on attn_mesh is used.
     init = torch.distributed.init_device_mesh
-    attn_mesh = init("cuda", (pp_size, attn_dp_size, cp_size), mesh_dim_names=("pp", "dp", "cp"))
-    expt_mesh = init("cuda", (pp_size, expt_dp_size, ep_size), mesh_dim_names=("pp", "dp", "ep"))
+    attn_mesh = init(cfg.device, (pp_size, attn_dp_size, cp_size), mesh_dim_names=("pp", "dp", "cp"))
+    expt_mesh = init(cfg.device, (pp_size, expt_dp_size, ep_size), mesh_dim_names=("pp", "dp", "ep"))
     distributed.attn_mesh, distributed.expt_mesh = attn_mesh, expt_mesh
 
     distributed.pp_size, distributed.pp_rank = pp_size, attn_mesh.get_local_rank("pp")
@@ -158,6 +176,7 @@ def setup_device_mesh(cfg: DistributedCfg, device_id: int) -> None:
 
 def setup_distributed(cfg: object) -> None:
     assert hasattr(cfg, "distributed") and isinstance(cfg.distributed, DistributedCfg)
+    distributed.device_type = cfg.distributed.device
     setup_torch_runtime()
     device_id = int(os.environ["LOCAL_RANK"])
     bind_cpu_affinity(device_id)

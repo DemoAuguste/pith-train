@@ -15,6 +15,8 @@ from typing import List, Tuple
 import numpy as np
 import torch
 
+from pithtrain.contexts import distributed
+
 __all__ = ["MemmapDataset", "ConcatDataset", "SyntheticDataset"]
 
 
@@ -53,7 +55,7 @@ class ConcatDataset:
             offsets = np.cumsum([len(ds) for ds in memmap_datasets])
             np.save(offsets_path, offsets)
             kwargs = dict()
-            kwargs["device"] = torch.cuda.current_device()
+            kwargs["device"] = distributed.current_device()
             generator = torch.Generator(kwargs["device"])
             generator = generator.manual_seed(seed)
             kwargs["generator"] = generator

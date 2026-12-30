@@ -24,7 +24,6 @@ from dataclasses import dataclass, field, fields
 from typing import List, NamedTuple, Optional, Tuple
 
 import torch
-import torch.cuda.nvtx as nvtx
 import torch.distributed
 from torch.autograd import Variable
 
@@ -32,6 +31,9 @@ from pithtrain.contexts import distributed, training
 from pithtrain.contexts.weight_grad_store import WeightGradStore
 from pithtrain.models.interface import AllToAllSplits, LayerProtocol, RoutingInfo, StageProtocol
 from pithtrain.operators.all_to_all import all_to_all_async, direct_all_to_all
+
+nvtx = distributed
+"""Profiler ranges go through the device boundary: CUDA NVTX, no-op on NPU."""
 
 __all__ = [
     "ChunkRecord",
@@ -81,16 +83,16 @@ def run_backward(tensors: List[torch.Tensor], grad_tensors: List[torch.Tensor]) 
 
 @dataclass(slots=True)
 class ExecutionCtx:
-    comm_stream: torch.cuda.Stream
+    comm_stream: object
 
-    comp_stream: torch.cuda.Stream = field(default_factory=torch.cuda.default_stream)
+    comp_stream: object = field(default_factory=distributed.default_stream)
 
-    fwd_event: torch.cuda.Event = field(default_factory=torch.cuda.Event)
+    fwd_event: object = field(default_factory=distributed.new_event)
     """
     Recorded after forward compute; comm_stream waits on it before a forward all-to-all.
     """
 
-    bwd_event: torch.cuda.Event = field(default_factory=torch.cuda.Event)
+    bwd_event: object = field(default_factory=distributed.new_event)
     """
     Recorded after backward compute; comm_stream waits on it before a backward all-to-all.
     """
@@ -107,14 +109,8 @@ class ExecutionCtx:
 
 
 def comm_all_to_all(ctx: ExecutionCtx, send_tensor: torch.Tensor, output_splits: List[int], input_splits: List[int]):  # fmt: skip
-    stream = ctx.comm_stream
-    # Two direct stream switches instead of a torch.cuda.stream context, which costs more host time.
-    prev = torch._C._cuda_getCurrentStream(stream.device_index)
-    torch._C._cuda_setStream(stream.stream_id, stream.device_index, stream.device_type)
-    try:
+    with distributed.stream_context(ctx.comm_stream):
         return all_to_all_async(send_tensor, output_splits, input_splits, distributed.ep_group)
-    finally:
-        torch._C._cuda_setStream(*prev)
 
 
 class Stage1Args(NamedTuple):

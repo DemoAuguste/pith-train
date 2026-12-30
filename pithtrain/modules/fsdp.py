@@ -241,9 +241,12 @@ def configure_fsdp(model: nn.Module) -> bool:
     for module in model.modules():
         if isinstance(module, FSDPModule):
             module.set_gradient_divide_factor(1.0)
+    layers = getattr(model, "layers", None)
+    if layers is None and hasattr(model, "model"):
+        layers = getattr(model.model, "layers", ())
     groups = [
         group
-        for layer in model.layers
+        for layer in layers
         if isinstance(layer, FSDPModule)
         for group in fully_shard.state(layer)._fsdp_param_groups
     ]

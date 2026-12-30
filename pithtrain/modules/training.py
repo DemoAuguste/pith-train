@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import random
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from transformers import AutoConfig
 
 from pithtrain.config import SlottedDefault
 from pithtrain.contexts import distributed, training
+from pithtrain.models.dory2 import Dory2Config, Dory2ForCausalLM
 from pithtrain.models.deepseek_v2 import DeepSeekV2Stage
 from pithtrain.models.gpt_oss import GptOssStage
 from pithtrain.models.qwen3_moe import Qwen3MoeStage
@@ -26,7 +28,7 @@ from pithtrain.modules import imbalance
 from pithtrain.modules.fsdp import configure_fsdp, shard_pipeline
 from pithtrain.modules.load_balance import make_load_balance_loss_fn
 from pithtrain.modules.optimizer import Muon
-from pithtrain.modules.wgrad_accumulation import install_wgrad_accumulation
+from pithtrain.modules.wgrad_accumulation import install_side_grads, install_wgrad_accumulation
 from pithtrain.operators.grouped_linear import FP8GroupedLinear, GroupedLinear
 from pithtrain.operators.linear import BF16Linear, FP8Linear
 from pithtrain.pipeline import DualPipeV
@@ -41,6 +43,7 @@ __all__ = [
     "make_wsd_scheduler",
     "make_constant_scheduler",
     "init_weights",
+    "load_model_config",
     "setup_model",
     "offload_training_state",
     "reload_training_state",
@@ -48,6 +51,17 @@ __all__ = [
 ]
 
 type Prepare = Callable[[nn.Module], None]
+
+
+def load_model_config(model_path: Path) -> object:
+    """
+    Read a model config. Dory2 is not in transformers 5.27.1, so its released config.json is
+    parsed by the local config; every other model keeps the AutoConfig path.
+    """
+    raw = json.loads(Path(model_path, "config.json").read_text())
+    if raw.get("model_type") == "dory2":
+        return Dory2Config.from_dict(raw)
+    return AutoConfig.from_pretrained(model_path).get_text_config()
 
 
 def is_muon_param(name: str, param: torch.Tensor) -> bool:
@@ -85,7 +99,8 @@ def make_muon_optimizer(cfg: TrainingCfg, *, weight_decay: float = 0.1) -> tuple
 
 def make_adamw_optimizer(cfg: TrainingCfg, *, weight_decay: float = 0.1) -> tuple[Optimizer, ...]:
     kwargs = dict(lr=cfg.lr, weight_decay=weight_decay)
-    return (AdamW(training.model.parameters(), fused=True, **kwargs),)
+    fused = distributed.current_device_type() == "cuda"
+    return (AdamW(training.model.parameters(), fused=fused, **kwargs),)
 
 
 def make_wsd_scheduler(
@@ -190,8 +205,8 @@ class TrainingCfg(SlottedDefault):
     hf_import_path: Optional[Path] = None
     """
     A HuggingFace safetensors directory to stream the initial weights from. Used only when
-    save_location holds no checkpoint. Supports Qwen3, DeepSeek-V2, GPT-OSS (MXFP4) and
-    Qwen3.5 dense/MoE.
+    save_location holds no checkpoint. Supports Qwen3, DeepSeek-V2, GPT-OSS (MXFP4),
+    Qwen3.5 dense/MoE and Dory2.
     """
 
     save_interval: Optional[int] = None
@@ -332,7 +347,7 @@ def setup_model(cfg: TrainingCfg) -> None:
     """
     Prepare a full Qwen3.5 model at PP=1 or build the two local DualPipeV chunks.
     """
-    module_config = AutoConfig.from_pretrained(cfg.model).get_text_config()
+    module_config = load_model_config(cfg.model)
     model_type = module_config.model_type
     ModelClass = {
         "deepseek_v2": DeepSeekV2Stage,
@@ -341,7 +356,7 @@ def setup_model(cfg: TrainingCfg) -> None:
         "qwen3_5_moe_text": Qwen35MoeTextStage,
         "qwen3_5_text": Qwen35TextStage,
     }.get(model_type)
-    if ModelClass is None:
+    if ModelClass is None and model_type != "dory2":
         raise ValueError(f"training.model={cfg.model!s} has unsupported model_type={model_type!r}")
 
     cp_size = distributed.cp_size
@@ -359,6 +374,50 @@ def setup_model(cfg: TrainingCfg) -> None:
     training.fp8 = cfg.fp8
     training.Linear = FP8Linear if cfg.fp8 else BF16Linear
     training.GroupedLinear = FP8GroupedLinear if cfg.fp8 else GroupedLinear
+
+    if model_type == "dory2":
+        if distributed.pp_size != 1 or distributed.cp_size != 1 or distributed.ep_size != 1:
+            raise ValueError("Dory2 deployment requires pp=cp=ep=1 (dense FSDP2 only)")
+        if cfg.fp8:
+            raise NotImplementedError("Dory2 FP8 is not implemented; set training.fp8=False")
+        if cfg.prepare is None:
+            raise ValueError(
+                "training.prepare=None. Call fully_shard in the recipe's prepare(model)."
+            )
+        from pithtrain.modules.checkpoint import find_checkpoint
+
+        from_hf = cfg.hf_import_path is not None and find_checkpoint(cfg.save_location) is None
+        # Keep the Dory2 master parameters in BF16, as FSDPTurbo's Dory2 adapter does: the
+        # 4.1B model is evaluated with BF16 weights and AdamW states, which is required to fit
+        # the 4K sequence on two cards. Other model branches keep their existing dtype setup.
+        previous_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(training.PARAM_DTYPE)
+        try:
+            with torch.device("meta"):
+                model = Dory2ForCausalLM(module_config)
+        finally:
+            torch.set_default_dtype(previous_dtype)
+        cfg.prepare(model)
+        training.defer_gradient_sync = configure_fsdp(model)
+        model.to_empty(device=distributed.device)
+        if not from_hf:
+            model.init_weights(cfg.seed)
+        # BF16-reduced gradients already match BF16 parameters, so the side-grad hooks would only
+        # perform a no-op check per parameter. Keep them for FP32 gradient reduction, where they
+        # are required to avoid casting the accumulated gradient.
+        needs_side_grads = False
+        for module in model.modules():
+            if isinstance(module, FSDPModule):
+                for group in fully_shard.state(module)._fsdp_param_groups:
+                    if getattr(group, "_reduce_dtype", torch.float32) == torch.float32:
+                        needs_side_grads = True
+                        break
+            if needs_side_grads:
+                break
+        if needs_side_grads:
+            install_side_grads(model)
+        training.model = model
+        return
 
     if model_type == "qwen3_5_text" and distributed.pp_size == 1:
         if cfg.prepare is None:
@@ -458,7 +517,7 @@ def training_state_storages() -> list[torch.UntypedStorage]:
 
     def collect(tensor: torch.Tensor) -> None:
         local = tensor._local_tensor if isinstance(tensor, DTensor) else tensor
-        if local.device.type != "cuda":
+        if local.device.type != distributed.current_device_type():
             return
         storage = local.untyped_storage()
         if storage.size() > 0:
@@ -484,6 +543,8 @@ def offload_training_state() -> None:
     """
     if training.offloaded:
         return
+    if distributed.current_device_type() != "cuda":
+        raise NotImplementedError("offload_training_state is not supported on NPU yet")
 
     # An unsharded parameter is a separate allocation that the storage walk would miss.
     for module in training.model.modules():
@@ -497,12 +558,12 @@ def offload_training_state() -> None:
         evicted.append((storage, host))
 
     # Publish and free only after all copies finish; a pinning failure must allow retry.
-    torch.cuda.synchronize()
+    distributed.synchronize()
     offloaded_state.extend(evicted)
     training.offloaded = True
     for storage, _ in offloaded_state:
         storage.resize_(0)
-    torch.cuda.empty_cache()
+    distributed.empty_cache()
 
 
 def reload_training_state() -> None:
@@ -514,7 +575,7 @@ def reload_training_state() -> None:
         storage_bytes(storage).copy_(host, non_blocking=True)
 
     # The copies are asynchronous, so no buffer may return to the pool until they land.
-    torch.cuda.synchronize()
+    distributed.synchronize()
     for _, host in offloaded_state:
         offload_buffer_pool[host.numel()].append(host)
     offloaded_state.clear()
@@ -526,10 +587,12 @@ def setup_training(cfg: object) -> None:
     Seed the training process and publish the prepared model, optimizers and schedulers.
     """
     assert hasattr(cfg, "training") and isinstance(cfg.training, TrainingCfg)
+    if cfg.training.fp8 and distributed.current_device_type() != "cuda":
+        raise NotImplementedError("FP8 training is not supported on NPU yet; set training.fp8=False")
     random.seed(cfg.training.seed)
     np.random.seed(cfg.training.seed)
     torch.manual_seed(cfg.training.seed)
-    torch.cuda.manual_seed_all(cfg.training.seed)
+    distributed.manual_seed_all(cfg.training.seed)
     setup_model(cfg.training)
     training.optimizers = cfg.training.optimizer(cfg.training)
     training.schedulers = cfg.training.scheduler(cfg.training)

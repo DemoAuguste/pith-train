@@ -40,6 +40,7 @@ from pithtrain.kernels import (
     bf16_experts_supported,
     fp8_fused_experts_supported,
     fp8_grouped_wgrad_empty,
+    main_grad_supported,
 )
 from pithtrain.operators.embedding import EmbeddingWithMainGrad
 from pithtrain.operators.grouped_linear import FP8GroupedLinear, GroupedLinear
@@ -53,6 +54,8 @@ def install_wgrad_accumulation(model: nn.Module, *, lazy: bool = False) -> None:
     """
     Give FSDP-managed linear weights and tied embeddings a main_grad.
     """
+    if not main_grad_supported():
+        return
     seen_groups = set()
     for module in model.modules():
         if not isinstance(module, FSDPModule):

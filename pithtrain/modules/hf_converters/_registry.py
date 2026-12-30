@@ -18,6 +18,7 @@ from typing import Dict, List, Protocol
 import torch
 
 from .gpt_oss import GptOssConverter
+from .dory2 import Dory2Converter
 from .qwen35 import Qwen35Converter
 from .qwen35_moe import Qwen35MoeConverter
 
@@ -40,4 +41,4 @@ class ModelConverter(Protocol):
         into the layout HF expects before sharding."""
 
 
-CONVERTERS: List[ModelConverter] = [GptOssConverter(), Qwen35MoeConverter(), Qwen35Converter()]
+CONVERTERS: List[ModelConverter] = [Dory2Converter(), GptOssConverter(), Qwen35MoeConverter(), Qwen35Converter()]

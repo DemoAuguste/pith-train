@@ -141,7 +141,7 @@ def tensor_signature(tensor: torch.Tensor | None) -> Tuple | None:
 class GuardSkip:
     def __init__(self) -> None:
         self.trusted: set[Hashable] = set()
-        self.enabled = torch_validated()
+        self.enabled = torch_validated() and torch.cuda.is_available()
 
     def signature(self, model: torch.nn.Module, microbatches: List[Any]) -> Tuple | None:
         """

@@ -4,7 +4,6 @@ Every 1x128 activation scale is fp32 of logical shape (rows, ceil(K / 128)) with
 grouped and fused quantizations); the GEMMs take either.
 """
 
-import deep_gemm
 import torch
 
 from pithtrain.kernels.arch import ARCH_MAJOR
@@ -13,6 +12,15 @@ from pithtrain.kernels.fp8_rowwise_kmajor import fp8cast_rowwise_kmajor
 from pithtrain.kernels.fp8_rowwise_transpose import fp8_quant_grad
 
 __all__ = ["fp8_channels_as_rows", "fp8_gemm_fwd", "fp8_gemm_bwd", "fp8_fused_experts_supported", "fp8_gemm_nt", "fp8_grouped_wgrad_empty", "fp8_grouped_gemm", "k_grouped_fp8_gemm", "k_grouped_safe_size", "fp8_group_indices", "fp8_quant_grouped"]
+
+
+def deep_gemm_module():
+    """
+    Import DeepGEMM only when a CUDA FP8 path needs it.
+    """
+    import deep_gemm
+
+    return deep_gemm
 
 
 def fp8_gemm_nt(a_fp8: torch.Tensor, a_scale: torch.Tensor, b_fp8: torch.Tensor, b_scale: torch.Tensor, m: int, n: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
@@ -25,7 +33,7 @@ def fp8_gemm_nt(a_fp8: torch.Tensor, a_scale: torch.Tensor, b_fp8: torch.Tensor,
       row-major, as fp8_quant_weight returns it.
     """
     out = torch.empty((m, n), device=device, dtype=dtype)
-    deep_gemm.fp8_fp4_gemm_nt((a_fp8, a_scale), (b_fp8, b_scale), out)
+    deep_gemm_module().fp8_fp4_gemm_nt((a_fp8, a_scale), (b_fp8, b_scale), out)
     return out
 
 
@@ -89,7 +97,7 @@ def m_grouped_fp8_gemm_nt(a, b, out, grouped_mm_offs, M, group_indices=None):
     """
     if group_indices is None:
         group_indices = fp8_group_indices(grouped_mm_offs, M)
-    deep_gemm.m_grouped_fp8_gemm_nt_contiguous(a, b, out, group_indices)
+    deep_gemm_module().m_grouped_fp8_gemm_nt_contiguous(a, b, out, group_indices)
 
 
 K_GROUPED_MAX_ROWS = 65536
@@ -138,22 +146,22 @@ def k_grouped_call(a: tuple[torch.Tensor, torch.Tensor], b: tuple[torch.Tensor, 
     """
     M, N = a[1].shape[0], b[1].shape[0]
     if -(-M // 128) % 2 == 0:
-        deep_gemm.k_grouped_fp8_gemm_nt_contiguous(a, b, d, ks, ks_tensor, c=d)
+        deep_gemm_module().k_grouped_fp8_gemm_nt_contiguous(a, b, d, ks, ks_tensor, c=d)
     elif k_grouped_runs_transposed(M, N):
         # fp8_grouped_wgrad_empty stores d transposed for this case, so it accumulates in place.
         d_t = d.transpose(1, 2)
         if d_t.is_contiguous():
-            deep_gemm.k_grouped_fp8_gemm_nt_contiguous(b, a, d_t, ks, ks_tensor, c=d_t)
+            deep_gemm_module().k_grouped_fp8_gemm_nt_contiguous(b, a, d_t, ks, ks_tensor, c=d_t)
             return
         d_t = d_t.contiguous()
-        deep_gemm.k_grouped_fp8_gemm_nt_contiguous(b, a, d_t, ks, ks_tensor, c=d_t)
+        deep_gemm_module().k_grouped_fp8_gemm_nt_contiguous(b, a, d_t, ks, ks_tensor, c=d_t)
         d.copy_(d_t.transpose(1, 2))
     else:
         M_padded = -(-M // 256) * 256
         d_padded = d.new_zeros((d.shape[0], M_padded, d.shape[2]))
         d_padded[:, :M].copy_(d)
         a_padded = pad_k_major_channels(a, ks, M_padded)
-        deep_gemm.k_grouped_fp8_gemm_nt_contiguous(a_padded, b, d_padded, ks, ks_tensor, c=d_padded)
+        deep_gemm_module().k_grouped_fp8_gemm_nt_contiguous(a_padded, b, d_padded, ks, ks_tensor, c=d_padded)
         d.copy_(d_padded[:, :M])
 
 

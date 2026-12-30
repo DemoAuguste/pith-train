@@ -6,8 +6,6 @@ from dataclasses import asdict, dataclass
 from logging import INFO, Formatter, Logger, StreamHandler
 from typing import Optional
 
-import wandb
-
 from pithtrain.config import SlottedDefault
 from pithtrain.contexts import logging
 
@@ -78,6 +76,8 @@ def setup_wandb(cfg: LoggingCfg) -> None:
         return
     if os.environ.get("RANK", "0") != "0":
         return
+    import wandb
+
     kwargs = asdict(cfg.wandb)
     kwargs["resume"] = "allow"
     kwargs["dir"] = os.environ.get("WANDB_DIR", "/tmp/wandb")

@@ -1,8 +1,58 @@
 import torch
 
-from pithtrain.kernels.arch import ARCH_MAJOR
+from pithtrain.kernels.arch import ARCH_MAJOR, BACKEND
 
 __all__ = ["ep_dispatch_recv_idx", "ep_dispatch_send_idx"]
+
+
+def npu_ep_dispatch_send_idx(topk_ids: torch.Tensor, num_experts: int, ep_size: int, experts_per_rank: int, meta_out: torch.Tensor | None = None) -> tuple[torch.Tensor, ...]:
+    """
+    Portable, deterministic sender-side EP dispatch metadata. Buckets are ordered by token index,
+    which matches the SM90 bucket-order contract.
+    """
+    device = topk_ids.device
+    topk = topk_ids.to(torch.long)
+    m, k = topk.shape
+    flat = topk.reshape(-1)
+    idxs = torch.argsort(flat, stable=True)
+    counts = torch.zeros(ep_size * experts_per_rank, dtype=torch.long, device=device)
+    counts.scatter_add_(0, flat, torch.ones(flat.numel(), dtype=torch.long, device=device))
+    visit = torch.zeros(m, ep_size, dtype=torch.bool, device=device)
+    visit.scatter_(1, topk // experts_per_rank, True)
+    dedup = visit.sum(0).to(torch.long)
+    position = visit.long().cumsum(0) - 1
+    expand_idx = position[idxs // k, flat[idxs] // experts_per_rank]
+    dispatch = visit.T.nonzero()[:, 1]
+
+    tokens_per_ep_rank = counts.view(ep_size, experts_per_rank).sum(1)
+    if meta_out is not None:
+        counts_out = meta_out[: 2 * ep_size]
+    else:
+        counts_out = torch.empty(2 * ep_size, dtype=torch.long, device=device)
+    counts_out[:ep_size] = tokens_per_ep_rank
+    counts_out[ep_size:] = dedup
+    dispatch_token_idxs = torch.zeros(m * ep_size, dtype=torch.long, device=device)
+    dispatch_token_idxs[: dispatch.numel()] = dispatch
+    send_meta = torch.cat([counts.view(ep_size, experts_per_rank), dedup[:, None]], dim=1).reshape(-1)
+    return counts_out[:ep_size], counts_out[ep_size:], dispatch_token_idxs, idxs, expand_idx, send_meta
+
+
+def npu_ep_dispatch_recv_idx(recv_meta: torch.Tensor, received_expand_idx: torch.Tensor, ep_size: int, experts_per_rank: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Portable receiver-side EP dispatch indices, in sender-major expert order.
+    """
+    meta = recv_meta.to(torch.long).view(ep_size, experts_per_rank + 1)
+    slot_counts = meta[:, :experts_per_rank]
+    dedup_counts = meta[:, experts_per_rank]
+    sender = torch.arange(ep_size, device=recv_meta.device).repeat_interleave(
+        experts_per_rank
+    ).repeat_interleave(slot_counts.reshape(-1))
+    expert_idxs = torch.arange(experts_per_rank, device=recv_meta.device).repeat(
+        ep_size
+    ).repeat_interleave(slot_counts.reshape(-1))
+    offsets = torch.cumsum(dedup_counts, 0) - dedup_counts
+    expand_idx = received_expand_idx.to(torch.long) + offsets[sender]
+    return expert_idxs, expand_idx
 
 
 def ep_dispatch_send_idx(topk_ids: torch.Tensor, num_experts: int, ep_size: int, experts_per_rank: int, meta_out: torch.Tensor | None = None) -> tuple[torch.Tensor, ...]:
@@ -38,6 +88,8 @@ def ep_dispatch_send_idx(topk_ids: torch.Tensor, num_experts: int, ep_size: int,
     <= 162) and m * (k + min(k, ep_size)) < 2^31 (32-bit slot positions); also a topk_ids
     that is not a 2-D integer tensor.
     """
+    if BACKEND != "cuda":
+        return npu_ep_dispatch_send_idx(topk_ids, num_experts, ep_size, experts_per_rank, meta_out)
     match ARCH_MAJOR:
         case 9:
             from pithtrain.kernels.ep_dispatch_sm90 import ep_dispatch_send_idx_sm90
@@ -72,6 +124,8 @@ def ep_dispatch_recv_idx(recv_meta: torch.Tensor, received_expand_idx: torch.Ten
     tables, e.g. experts_per_rank <= 1799 at ep_size 32); also inputs that are not 1-D integer
     tensors or a recv_meta of another length.
     """
+    if BACKEND != "cuda":
+        return npu_ep_dispatch_recv_idx(recv_meta, received_expand_idx, ep_size, experts_per_rank)
     match ARCH_MAJOR:
         case 9:
             from pithtrain.kernels.ep_dispatch_sm90 import ep_dispatch_recv_idx_sm90

@@ -9,7 +9,7 @@ architectures give the same bf16 bytes, the compiled path may differ from them b
 
 import torch
 
-from pithtrain.kernels.arch import ARCH_MAJOR
+from pithtrain.kernels.arch import ARCH_MAJOR, BACKEND
 
 __all__ = ["silu_mul_bwd", "silu_mul_fwd"]
 
@@ -24,7 +24,7 @@ def silu_mul_fwd(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     ulp). On SM90 fewer than 2^31 elements. Callable inside torch.compile regions; runs on the
     current stream.
     """
-    if torch.compiler.is_compiling():
+    if torch.compiler.is_compiling() or BACKEND != "cuda":
         # traced once; eager calls get these checks from the kernels
         assert gate.shape == up.shape and gate.dtype == up.dtype, f"mismatch: {gate.shape} {gate.dtype} vs {up.shape} {up.dtype}"
         assert gate.is_contiguous() and up.is_contiguous(), "gate and up must be contiguous"
@@ -50,7 +50,7 @@ def silu_mul_bwd(grad_output: torch.Tensor, gate: torch.Tensor, up: torch.Tensor
     formulas, within an output ulp). On SM90 fewer than 2^31 elements. Callable inside torch.compile
     regions; runs on the current stream.
     """
-    if torch.compiler.is_compiling():
+    if torch.compiler.is_compiling() or BACKEND != "cuda":
         # traced once; eager calls get these checks from the kernels
         assert grad_output.shape == gate.shape == up.shape, f"shape mismatch: {grad_output.shape}, {gate.shape}, {up.shape}"
         assert grad_output.dtype == gate.dtype == up.dtype, f"dtype mismatch: {grad_output.dtype}, {gate.dtype}, {up.dtype}"

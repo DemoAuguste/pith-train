@@ -197,25 +197,46 @@ def local_grads(model: torch.nn.Module) -> list[torch.Tensor]:
 
 
 @torch.no_grad()
-def scale_grads_(grads: list[torch.Tensor], scale: torch.Tensor) -> None:
+def scale_grads_(grads: list[torch.Tensor], scale: torch.Tensor | float) -> None:
     """
-    scale is a 0-d tensor. Bit-identical to grad.mul_(scale) on each gradient.
+    Scale each gradient in place, grouped by device and dtype.
+
+    A tensor scale is cast to the group dtype first: on NPU, passing an FP32 0-d tensor to a BF16
+    group lowers to per-tensor InplaceMul + Cast kernels, while a BF16 scalar avoids the cast and
+    matches the rounding of the previous per-tensor path.
     """
     groups: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
     for grad in grads:
         groups.setdefault((grad.device, grad.dtype), []).append(grad)
-    for group in groups.values():
-        torch._foreach_mul_(group, scale)
+    for (device, dtype), group in groups.items():
+        # Cast only on NPU: there a 0-d FP32 tensor against a BF16 group lowers to InplaceMul + Cast,
+        # while other backends keep their existing tensor-scalar semantics unchanged.
+        factor = (
+            scale.to(dtype=dtype)
+            if isinstance(scale, torch.Tensor) and device.type == "npu"
+            else scale
+        )
+        torch._foreach_mul_(group, factor)
 
 
 @torch.no_grad()
-def clip_grad_norm(model: torch.nn.Module, max_norm: float, norm_type: float = 2.0) -> torch.Tensor:
+def clip_grad_norm(
+    model: torch.nn.Module,
+    max_norm: float,
+    norm_type: float = 2.0,
+    scale: torch.Tensor | None = None,
+) -> torch.Tensor:
     """
     Clip the gradients in place to max_norm and return the total norm before clipping as a 0-d
     tensor. Collective over the world.
 
     Without a host sync: the gradients are always multiplied, by 1.0 (bit-preserving) when no
     clipping is due or the norm is NaN.
+
+    When ``scale`` is given (a positive 0-d tensor, e.g. one over the global token count), the
+    gradient normalization and clipping are folded into one in-place sweep:
+    ``g <- g * scale * min(1, max_norm / ||g * scale||)``. The norm is computed on the unscaled
+    gradients and multiplied by ``scale`` (homogeneous for the L2 norm), so no host sync is added.
     """
     grads = local_grads(model)
     if not grads:
@@ -225,8 +246,12 @@ def clip_grad_norm(model: torch.nn.Module, max_norm: float, norm_type: float = 2
     local_norm = torch.nn.utils.get_total_norm(grads, norm_type=norm_type)
     local_norm_sq = local_norm**norm_type
     torch.distributed.all_reduce(local_norm_sq, op=torch.distributed.ReduceOp.SUM)
-    total_norm = (local_norm_sq ** (1.0 / norm_type)).clamp(min=1e-6)
+    total_norm = local_norm_sq ** (1.0 / norm_type)
+    if scale is not None:
+        total_norm = total_norm * scale
+    total_norm = total_norm.clamp(min=1e-6)
     clip_coef = (max_norm / total_norm).clamp(max=1.0)
     clip_coef = torch.where(clip_coef < 1.0, clip_coef, torch.ones_like(clip_coef))
-    scale_grads_(grads, clip_coef)
+    factor = clip_coef if scale is None else clip_coef * scale
+    scale_grads_(grads, factor)
     return total_norm

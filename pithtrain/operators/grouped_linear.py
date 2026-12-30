@@ -1,7 +1,6 @@
 from functools import partial
 from typing import List, Optional
 
-import deep_gemm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -53,10 +52,14 @@ class GroupedLinearFunc(torch.autograd.Function):
 
         def wgrad_fn(dy: torch.Tensor, x: torch.Tensor, offs: torch.Tensor) -> None:
             if main_grad is not None:
+                import deep_gemm
+
                 dy, x = dy.contiguous(), x.contiguous()
                 deep_gemm.k_grouped_bf16_gemm_tn_contiguous(dy, x, main_grad, ks, ks_tensor, c=main_grad)  # fmt: skip
                 return
             wgrad = F.grouped_mm(dy.transpose(0, 1), x, offs=offs)
+            if getattr(weight, "grad_dtype", None) == torch.float32:
+                wgrad = wgrad.float()
             weight.grad = wgrad if weight.grad is None else weight.grad.add_(wgrad)
 
         if WeightGradStore.enabled:

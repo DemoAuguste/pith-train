@@ -38,7 +38,6 @@ from typing import List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
-from flash_attn.cute.interface import _flash_attn_bwd, _flash_attn_fwd
 from torch.distributed import (
     P2POp,
     ProcessGroup,
@@ -59,6 +58,24 @@ from pithtrain.kernels import (
 )
 
 __all__ = ["cp_ring", "cp_ring_varlen", "cp_ring_mla"]
+
+
+def _flash_attn_fwd(*args, **kwargs):
+    """
+    Load FA4 only when the CUDA path runs; importing this module on NPU must not import it.
+    """
+    from flash_attn.cute.interface import _flash_attn_fwd as run
+
+    return run(*args, **kwargs)
+
+
+def _flash_attn_bwd(*args, **kwargs):
+    """
+    Load the FA4 backward only when the CUDA path runs.
+    """
+    from flash_attn.cute.interface import _flash_attn_bwd as run
+
+    return run(*args, **kwargs)
 
 
 def post_ring_kv(

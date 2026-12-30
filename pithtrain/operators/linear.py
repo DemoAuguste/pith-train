@@ -17,6 +17,7 @@ from pithtrain.kernels import (
     fp8_gemm_nt,
     fp8_quant_act,
     fp8_quant_weight,
+    main_grad_supported,
 )
 
 __all__ = ["BF16Linear", "BF16LinearFunc", "FP8Linear"]
@@ -261,7 +262,8 @@ def wgrad_accumulate_meta(
     return None
 
 
-wgrad_accumulate_library.impl("wgrad_accumulate_", wgrad_accumulate_cuda, "CUDA")
+if main_grad_supported():
+    wgrad_accumulate_library.impl("wgrad_accumulate_", wgrad_accumulate_cuda, "CUDA")
 wgrad_accumulate_library.impl("wgrad_accumulate_", wgrad_accumulate_meta, "Meta")
 addmm_dtype_out_fallback = fallback_handler(torch.ops.aten.addmm.dtype_out, add_to_fallback_set=False)  # fmt: skip
 wgrad_accumulate_fallback = fallback_handler(

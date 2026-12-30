@@ -1,9 +1,12 @@
 """Logging runtime state."""
 
-from logging import Logger
-from typing import Optional
+from __future__ import annotations
 
-from wandb.sdk.wandb_run import Run as WandbRun
+from logging import Logger
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from wandb.sdk.wandb_run import Run as WandbRun
 
 stdout: Logger
 wandb: Optional[WandbRun] = None

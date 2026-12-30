@@ -42,7 +42,11 @@ def bf16_experts_runtime_supported() -> bool:
     if ARCH_MAJOR == 10:
         return True
     if ARCH_MAJOR != 9:
-        reason = f"needs SM90 or SM100, not compute capability {ARCH_MAJOR}.x"
+        reason = (
+            "needs CUDA SM90 or SM100; NPU uses the F.grouped_mm expert path"
+            if ARCH_MAJOR is None
+            else f"needs SM90 or SM100, not compute capability {ARCH_MAJOR}.x"
+        )
     elif (version := quack_version()) != QUACK_VERSION:
         reason = f"needs quack-kernels=={QUACK_VERSION}, found {version}"
     else:

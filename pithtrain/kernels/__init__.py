@@ -5,6 +5,7 @@ PithTrain's kernel library: __all__ is its interface, each name's docstring its 
 from pithtrain.kernels.bf16_expert_gemm import bf16_expert_down_dgrad, bf16_expert_gate_up_dgrad, bf16_expert_down_fwd, bf16_expert_gate_up_fwd, bf16_expert_down_wgrad, bf16_expert_gate_up_wgrad
 from pithtrain.kernels.bf16_expert_slots import bf16_expert_gather_rows, bf16_expert_gather_sum, bf16_expert_group_slots, bf16_expert_segment_sum
 from pithtrain.kernels.bf16_expert_support import bf16_experts_supported
+from pithtrain.kernels.attention_support import flash_attn4_supported
 from pithtrain.kernels.causal_conv1d import causal_conv1d_bwd, causal_conv1d_fwd, causal_conv1d_empty
 from pithtrain.kernels.clamped_swiglu import clamped_swiglu_bwd, clamped_swiglu_fwd
 from pithtrain.kernels.ep_dispatch import ep_dispatch_recv_idx, ep_dispatch_send_idx
@@ -20,12 +21,13 @@ from pithtrain.kernels.fp8_weight_quant import fp8_pack_transpose, fp8_scales, f
 from pithtrain.kernels.gated_delta_rule_cp import chunk_gdr_cp_bwd_post, chunk_gdr_cp_bwd_pre, chunk_gdr_cp_fwd_post, chunk_gdr_cp_fwd_pre, chunk_gdr_cp_supported, gated_delta_rule_cp_plan, gated_delta_rule_cp_supported, gdr_cp_bwd_local, gdr_cp_bwd_output, gdr_cp_bwd_states, gdr_cp_fwd_local, gdr_cp_fwd_output, gdr_cp_merge
 from pithtrain.kernels.gated_delta_rule_pinned import chunk_gdr_bwd_pinned, chunk_gdr_fwd_pinned, gated_delta_rule_pinned_supported
 from pithtrain.kernels.group_bias_add import group_bias_add
-from pithtrain.kernels.log_prob import log_prob_bwd, log_prob_fwd
+from pithtrain.kernels.log_prob import log_prob_bwd, log_prob_fwd, log_prob_supported
 from pithtrain.kernels.segment_sum import segment_sum
 from pithtrain.kernels.silu_mul import silu_mul_bwd, silu_mul_fwd
-from pithtrain.kernels.compile_options import stage_compile_options
+from pithtrain.kernels.compile_options import stage_compile, stage_compile_options, stage_compile_supported
 from pithtrain.kernels.token_scatter import scatter_by_expert
 from pithtrain.kernels.tuning import tune_kernels
+from pithtrain.kernels.wgrad_support import main_grad_supported
 
 __all__ = []
 
@@ -80,6 +82,7 @@ __all__.append("silu_mul_fwd")
 # Log-probability
 __all__.append("log_prob_bwd")
 __all__.append("log_prob_fwd")
+__all__.append("log_prob_supported")
 
 # MoE routing and token movement
 __all__.append("ep_dispatch_recv_idx")
@@ -88,6 +91,10 @@ __all__.append("scatter_by_expert")
 
 # FlashAttention-4 launch memoization
 __all__.append("memoized_launch")
+__all__.append("flash_attn4_supported")
+
+# Weight-gradient main_grad capability
+__all__.append("main_grad_supported")
 
 # BF16 fused experts (CuTe on SM90, TIRx on SM100)
 __all__.append("bf16_expert_down_dgrad")
@@ -127,3 +134,5 @@ __all__.append("tune_kernels")
 
 # Inductor options of the models' compiled stages
 __all__.append("stage_compile_options")
+__all__.append("stage_compile")
+__all__.append("stage_compile_supported")

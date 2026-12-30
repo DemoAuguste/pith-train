@@ -10,6 +10,8 @@ import torch
 import torch.autograd
 import torch.distributed
 
+from pithtrain.contexts import distributed
+
 __all__ = ["all_to_all_async", "all_to_all_sync", "direct_all_to_all"]
 
 all_to_all_single_eager = torch.compiler.disable(torch.distributed.all_to_all_single)
@@ -65,7 +67,11 @@ def all_to_all_async(
     )
     buf = x.new_empty(padded_size, *x.shape[1:])
     output = buf[:valid_size]
-    if group is not None and not torch.compiler.is_compiling():
+    if (
+        group is not None
+        and not torch.compiler.is_compiling()
+        and distributed.current_device_type() == "cuda"
+    ):
         work = group.all_to_all_single(
             output, x, output_split_sizes, input_split_sizes, ASYNC_OPTIONS
         )
@@ -84,7 +90,11 @@ def all_to_all_sync(
     input_split_sizes: List[int] | None = None,
     group: torch.distributed.ProcessGroup | None = None,
 ) -> None:
-    if group is None or torch.compiler.is_compiling():
+    if (
+        group is None
+        or torch.compiler.is_compiling()
+        or distributed.current_device_type() != "cuda"
+    ):
         all_to_all_single_eager(output, x, output_split_sizes, input_split_sizes, group)
         return
     if input_split_sizes:

@@ -10,7 +10,7 @@ from functools import lru_cache
 import torch
 import torch.distributed as dist
 
-from pithtrain.contexts import training
+from pithtrain.contexts import distributed, training
 from pithtrain.kernels import ep_dispatch_recv_idx, ep_dispatch_send_idx
 from pithtrain.models.interface import AllToAllSplits, RoutingInfo
 from pithtrain.operators.all_to_all import all_to_all_sync
@@ -28,7 +28,12 @@ def pinned_meta_buffer(numel: int, dtype: torch.dtype) -> torch.Tensor:
     """
     Cached because freeing a pinned tensor records a CUDA event in PyTorch's host allocator.
     """
-    return torch.empty(numel, dtype=dtype, device="cpu", pin_memory=True)
+    return torch.empty(
+        numel,
+        dtype=dtype,
+        device="cpu",
+        pin_memory=distributed.current_device_type() == "cuda",
+    )
 
 
 @dataclass(slots=True, eq=False)
@@ -40,7 +45,7 @@ class PendingDispatch:
     expand_idx: torch.Tensor
     meta: torch.Tensor
     meta_host: torch.Tensor
-    meta_copied: torch.cuda.Event
+    meta_copied: object
     ep_size: int
     experts_per_rank: int
     ep_group: dist.ProcessGroup
@@ -122,7 +127,7 @@ def prepare_dispatch_issue(
     all_to_all_sync(recv_meta, send_meta, group=ep_group)
 
     meta_host = pinned_meta_buffer(meta.shape[0], meta.dtype)
-    meta_copied = torch.cuda.Event()
+    meta_copied = distributed.new_event()
     meta_host.copy_(meta, non_blocking=True)
     meta_copied.record()
 

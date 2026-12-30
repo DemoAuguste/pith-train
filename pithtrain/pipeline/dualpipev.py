@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, Optional, Tuple
 
 import torch
-import torch.cuda.nvtx as nvtx
 import torch.distributed as dist
 import torch.nn as nn
 from torch.distributed.fsdp import FSDPModule, fully_shard
@@ -58,6 +57,9 @@ from pithtrain.pipeline.execution import (
     stage5_stage1_f,
 )
 from pithtrain.pipeline.guard_skip import GuardSkip
+
+nvtx = distributed
+"""Profiler ranges go through the device boundary: CUDA NVTX, no-op on NPU."""
 
 __all__ = [
     "DualPipeV",
@@ -113,7 +115,7 @@ class DualPipeV(nn.Module):
     def __init__(self, modules: Tuple[nn.Module, nn.Module]) -> None:
         super().__init__()
 
-        device = torch.device(torch.cuda.current_device())
+        device = distributed.device
         assert next(modules[0].parameters()).device == device
         self.module = nn.ModuleList(modules)
         self.p2p_shapes: List[List[Tuple[int, ...]]] = []
@@ -124,7 +126,7 @@ class DualPipeV(nn.Module):
         self.is_first_pp_rank = pp_rank == 0
         self.is_last_pp_rank = pp_rank == pp_size - 1
 
-        self.comm_stream = torch.cuda.Stream(device=device)
+        self.comm_stream = distributed.new_stream(device)
 
         self.num_chunks_allocated = 0
         self.chunk_records: Tuple[List[ChunkRecord], List[ChunkRecord]] = ([], [])
@@ -634,7 +636,7 @@ class DualPipeV(nn.Module):
             # just emptied, instead of a reduce-scatter pool per root that stays reserved (and
             # unusable by the pipeline) through the whole next step.
             comm_ctx = fully_shard.state(module)._comm_ctx
-            comm_ctx.reduce_scatter_stream = torch.cuda.current_stream()
+            comm_ctx.reduce_scatter_stream = distributed.current_stream()
             module.set_is_last_backward(True)
             module.set_reshard_after_backward(True)
             module.set_requires_gradient_sync(True)
@@ -662,7 +664,7 @@ def overlapped_forward_backward(
     outputs1: Optional[List[torch.Tensor]],
     output_grads1: Optional[List[torch.Tensor]],
     chunk_record1: ChunkRecord,
-    comm_stream: Optional[torch.cuda.Stream],
+    comm_stream: Optional[object],
 ):
     """
     Run the forward of one micro-batch through module0 interleaved with the backward of another

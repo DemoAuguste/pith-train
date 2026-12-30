@@ -580,15 +580,15 @@ def save_checkpoint(root: Path, step: int) -> None:
     stdout.info("Save checkpoint: %s" % location)
     t0 = time.monotonic()
     gc.collect()
-    torch.cuda.empty_cache()
+    distributed.empty_cache()
     # Without copy-ahead the writer asks for a tensor only after it has written the previous one.
     writer = FileSystemWriter(location, per_thread_copy_ahead=0)
     dcp.save(state_dict, storage_writer=writer, planner=StreamingSavePlanner())
     rank = torch.distributed.get_rank()
     rng_path = Path(location, "rng-rank-%05d.pt" % rank)
-    torch.save(torch.cuda.get_rng_state(), rng_path)
+    torch.save(distributed.get_rng_state(), rng_path)
 
-    dt = torch.tensor(time.monotonic() - t0, device="cuda")
+    dt = torch.tensor(time.monotonic() - t0, device=distributed.device)
     dt_min, dt_max = dt.clone(), dt.clone()
     torch.distributed.all_reduce(dt_min, op=torch.distributed.ReduceOp.MIN)
     torch.distributed.all_reduce(dt_max, op=torch.distributed.ReduceOp.MAX)
@@ -612,7 +612,7 @@ def load_checkpoint(root: Path, step: int) -> None:
     stdout.info("Load checkpoint: %s" % location)
 
     t0 = time.monotonic()
-    torch.cuda.empty_cache()
+    distributed.empty_cache()
     metadata = FileSystemReader(str(location)).read_metadata()
     model_only = all(k.startswith("app.model.") for k in metadata.state_dict_metadata)
     model, optimizers, schedulers = training.model, training.optimizers, training.schedulers
@@ -622,9 +622,9 @@ def load_checkpoint(root: Path, step: int) -> None:
     rng_path = Path(location, "rng-rank-%05d.pt" % rank)
     if rng_path.exists():
         rng_state = torch.load(rng_path, weights_only=True)
-        torch.cuda.set_rng_state(rng_state)
+        distributed.set_rng_state(rng_state)
 
-    dt = torch.tensor(time.monotonic() - t0, device="cuda")
+    dt = torch.tensor(time.monotonic() - t0, device=distributed.device)
     dt_min, dt_max = dt.clone(), dt.clone()
     torch.distributed.all_reduce(dt_min, op=torch.distributed.ReduceOp.MIN)
     torch.distributed.all_reduce(dt_max, op=torch.distributed.ReduceOp.MAX)

@@ -12,9 +12,17 @@ import struct
 
 import torch
 
-from pithtrain.kernels.arch import ARCH_MAJOR
+from pithtrain.kernels.arch import ARCH_MAJOR, BACKEND
 
-__all__ = ["log_prob_bwd", "log_prob_fwd"]
+__all__ = ["log_prob_bwd", "log_prob_fwd", "log_prob_supported"]
+
+
+def log_prob_supported() -> bool:
+    """
+    Whether the fused log_prob kernels run on this backend. The operator falls back to
+    F.cross_entropy when this is false.
+    """
+    return BACKEND == "cuda" and ARCH_MAJOR in (9, 10)
 
 
 def check_inv_temperature(inv_temperature: float) -> None:

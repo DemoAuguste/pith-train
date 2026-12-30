@@ -29,6 +29,8 @@ from typing import Callable
 import torch
 import torch.distributed as dist
 
+from pithtrain.kernels.arch import BACKEND
+
 __all__ = ["Tunable", "tune_kernels"]
 
 MIN_BUCKET, MAX_BUCKET = 3, 17
@@ -248,6 +250,8 @@ def tune_kernels() -> dict:
     will launch and checks that all ranks installed the same choices, which also lines them up so
     the next step starts together. Returns {(name, key, bucket): (config, default)} of this call.
     """
+    if BACKEND != "cuda":
+        return {}
     rank, world_size = (dist.get_rank(), dist.get_world_size()) if dist.is_available() and dist.is_initialized() else (0, 1)
     if not CACHED:  # the first call reads the cache: rank 0's read, the same on every rank
         CACHED.extend(gather(read_cache() if rank == 0 else None)[0])

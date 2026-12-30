@@ -7,7 +7,7 @@ from typing import Callable
 import numpy as np
 import torch
 
-from pithtrain.contexts import training
+from pithtrain.contexts import distributed, training
 
 SIGMA = 0.2
 """
@@ -54,7 +54,7 @@ def replay(num_experts: int, layer: int) -> Callable[[int, int], torch.Tensor]:
 
         # Token t takes slots t, t + N, t + 2N, ...: an expert's slots are contiguous and at most N
         # long, so no token gets an expert twice.
-        device = torch.cuda.current_device()
+        device = distributed.current_device()
         counts = torch.from_numpy(counts).to(device, non_blocking=True)
         experts = torch.arange(num_experts, device=device)
         expert_of_slot = torch.repeat_interleave(experts, counts, output_size=slots)

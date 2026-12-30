@@ -1,14 +1,12 @@
 import gc
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Tuple
 
 import torch
-import torch.cuda
-import wandb
 from torch.distributed.elastic.multiprocessing.errors import record
-from transformers import AutoConfig
 
 from pithtrain.config import SlottedDefault
 from pithtrain.contexts import distributed, logging, training
@@ -25,7 +23,7 @@ from pithtrain.modules.hf_loader import load_hf_into_model
 from pithtrain.modules.load_balance import MoELoadBalanceLossTracker
 from pithtrain.modules.logging import LoggingCfg, activate_wandb, setup_logging
 from pithtrain.modules.optimizer import clip_grad_norm, local_grads, scale_grads_
-from pithtrain.modules.training import TrainingCfg, setup_training
+from pithtrain.modules.training import TrainingCfg, load_model_config, setup_training
 from pithtrain.operators.cp_sequence import cp_spans
 from pithtrain.operators.cross_entropy import cross_entropy
 from pithtrain.pipeline import DualPipeV, Microbatch
@@ -56,7 +54,7 @@ class PretrainLMCfg(SlottedDefault):
 
 def setup_dataset(cfg: PretrainLMCfg) -> ConcatDataset:
     if cfg.training.benchmark:
-        vocab_size = AutoConfig.from_pretrained(cfg.training.model).get_text_config().vocab_size
+        vocab_size = load_model_config(cfg.training.model).vocab_size
         return SyntheticDataset(vocab_size, cfg.training.sequence_length, cfg.training.seed)
     files = sorted(cfg.dataset.rglob("*.bin"))
     memmaps = [MemmapDataset(file, cfg.training.sequence_length) for file in files]
@@ -146,6 +144,17 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
     """
     Train on one global batch, normalize its gradients and log its metrics.
     """
+    if distributed.current_device_type() != "cuda":
+        profiler_fields = (
+            cfg.training.nsys_start,
+            cfg.training.nsys_stop,
+            cfg.training.memory_profile_start,
+            cfg.training.memory_profile_stop,
+        )
+        if any(value is not None for value in profiler_fields):
+            raise NotImplementedError(
+                "CUDA profiler/memory history is not available on NPU yet; use torch_npu.profiler"
+            )
     start = cfg.training.nsys_start
     if start is not None and step == start:
         torch.cuda.cudart().cudaProfilerStart()
@@ -163,10 +172,10 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
     if start is not None and step == start:
         torch.cuda.memory._record_memory_history(max_entries=65536, stacks="python")
 
-    device = torch.cuda.current_device()
+    device = distributed.device
     step_start_time = time.time()
 
-    torch.cuda.memory.reset_peak_memory_stats()
+    distributed.reset_peak_memory_stats()
 
     model, optimizers, schedulers = training.model, training.optimizers, training.schedulers
     model.train()
@@ -205,8 +214,11 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
     loss_sum, num_tokens = totals.unbind()
     num_tokens = num_tokens.float().clamp_min(1)
     loss = loss_sum / num_tokens
-    scale_grads_(local_grads(model), 1.0 / num_tokens)
-    gradient_norm = clip_grad_norm(model, max_norm=1.0, norm_type=2)
+    if os.environ.get("PITHTRAIN_FUSED_GRAD_CLIP", "0") == "1":
+        gradient_norm = clip_grad_norm(model, max_norm=1.0, norm_type=2, scale=1.0 / num_tokens)
+    else:
+        scale_grads_(local_grads(model), 1.0 / num_tokens)
+        gradient_norm = clip_grad_norm(model, max_norm=1.0, norm_type=2)
 
     for optimizer, scheduler in zip(optimizers, schedulers):
         optimizer.step()
@@ -216,13 +228,13 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
         precompute_fp8_param_scales()
     MoELoadBalanceLossTracker.reset()
 
-    torch.cuda.synchronize()
+    distributed.synchronize()
     step_end_time = time.time()
     elapsed_tensor = torch.tensor(step_end_time - step_start_time, device=device)
     torch.distributed.all_reduce(elapsed_tensor, op=torch.distributed.ReduceOp.MAX)
     elapsed = elapsed_tensor.item()
 
-    peak_gpu_mem = torch.cuda.max_memory_allocated() / 1024**3
+    peak_gpu_mem = distributed.max_memory_allocated() / 1024**3
     peak_gpu_mem = torch.tensor(peak_gpu_mem, device=device)
     torch.distributed.all_reduce(peak_gpu_mem, op=torch.distributed.ReduceOp.MAX)
 
@@ -265,7 +277,7 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
             metrics["infra/tokens-per-second"] = tokens_per_second
             metrics["infra/peak-gpu-memory"] = peak_gpu_mem
             metrics["infra/step-time"] = elapsed
-            wandb.log(metrics)
+            logging.wandb.log(metrics)
 
     completed = step + 1
 
@@ -288,7 +300,9 @@ def train_step(cfg: PretrainLMCfg, dataset: ConcatDataset, step: int) -> None:
         save_checkpoint(cfg.training.save_location, completed)
 
     # Collect here so cyclic collection never fires mid-forward or mid-backward.
-    gc.collect()
+    gc_interval = max(1, int(os.environ.get("PITHTRAIN_GC_INTERVAL", "1")))
+    if (step + 1) % gc_interval == 0:
+        gc.collect()
 
 
 @record

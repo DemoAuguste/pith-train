@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 from safetensors import safe_open
 
-from pithtrain.contexts import logging
+from pithtrain.contexts import distributed, logging
 from pithtrain.modules.hf_converters._registry import CONVERTERS, ModelConverter
 from pithtrain.modules.hf_converters._streaming import CopyOp, generic_plan_param
 
@@ -109,10 +109,10 @@ def load_hf_into_model(hf_root: Path, model: nn.Module) -> None:
 
     del plan, by_shard
     gc.collect()
-    torch.cuda.empty_cache()
+    distributed.empty_cache()
     torch.distributed.barrier()
 
-    dt = torch.tensor(time.monotonic() - t0, device="cuda")
+    dt = torch.tensor(time.monotonic() - t0, device=distributed.device)
     dt_min, dt_max = dt.clone(), dt.clone()
     torch.distributed.all_reduce(dt_min, op=torch.distributed.ReduceOp.MIN)
     torch.distributed.all_reduce(dt_max, op=torch.distributed.ReduceOp.MAX)

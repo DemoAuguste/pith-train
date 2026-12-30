@@ -7,11 +7,60 @@ head dimensions, an optional sliding window and optional attention sinks.
 from typing import Optional, Tuple
 
 import torch
-from flash_attn.cute.interface import _flash_attn_bwd, _flash_attn_fwd
+import torch.nn.functional as F
 
-from pithtrain.kernels import memoized_launch
+from pithtrain.kernels import flash_attn4_supported, memoized_launch
 
 __all__ = ["flash_attn_func", "flash_attn_varlen_func"]
+
+
+def _flash_attn_fwd(*args, **kwargs):
+    """
+    Load FA4 only when the CUDA path runs; importing this module on NPU must not import it.
+    """
+    from flash_attn.cute.interface import _flash_attn_fwd as run
+
+    return run(*args, **kwargs)
+
+
+def _flash_attn_bwd(*args, **kwargs):
+    """
+    Load the FA4 backward only when the CUDA path runs.
+    """
+    from flash_attn.cute.interface import _flash_attn_bwd as run
+
+    return run(*args, **kwargs)
+
+
+def sdpa_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    softmax_scale: float,
+    causal: bool,
+    window_size: Tuple[Optional[int], Optional[int]],
+    learnable_sink: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """
+    Dense BSHD attention through PyTorch SDPA. SDPA reads its 4-D input as (N, H, L, E), so the
+    sequence/head axes are transposed around the call; GQA is requested explicitly.
+    """
+    if window_size != (None, None) or learnable_sink is not None:
+        raise NotImplementedError("NPU attention fallback does not support window_size or learnable_sink")
+    if q.ndim != 4:
+        raise NotImplementedError("attention fallback expects dense (B, S, H, D) tensors")
+    enable_gqa = q.shape[-2] != k.shape[-2]
+    out = F.scaled_dot_product_attention(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        attn_mask=None,
+        dropout_p=0.0,
+        is_causal=causal,
+        scale=softmax_scale,
+        enable_gqa=enable_gqa,
+    )
+    return out.transpose(1, 2).contiguous()
 
 
 # FA4's backward returns the sink gradient when given learnable_sink. A custom_op cannot return
@@ -77,6 +126,8 @@ def flash_attn_func(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, softmax_s
     Attention of q (B, S, H, D) over k and v (B, S, H_kv, D and D_v), returning (B, S, H, D_v).
     window_size is (left, right), None for unbounded; learnable_sink holds one logit per head.
     """
+    if not flash_attn4_supported():
+        return sdpa_attention(q, k, v, softmax_scale, causal, window_size, learnable_sink)
     o, _ = mha_fwd(q, k, v, softmax_scale, causal, window_size[0], window_size[1], learnable_sink)
     return o
 
@@ -133,5 +184,7 @@ def flash_attn_varlen_func(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu
     returning (T, H, D_v); cu_seqlens (int32, [0, ..., T]) marks document boundaries and max_seqlen
     bounds the document length.
     """
+    if not flash_attn4_supported():
+        raise NotImplementedError("packed attention (cu_seqlens) is not implemented on NPU yet")
     o, _ = varlen_fwd(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, softmax_scale, causal, window_size[0], window_size[1], learnable_sink)  # fmt: skip
     return o
